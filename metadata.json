@@ -1,0 +1,6 @@
+{
+  "name": "SheetOps — Bulk Input Operasional",
+  "description": "Aplikasi web operasional untuk bulk-input data dari Notepad/WA dan file Excel/CSV ke Google Sheets melalui Apps Script Webhook dengan AI Auto-Fill status selesai.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
