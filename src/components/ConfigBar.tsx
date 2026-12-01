@@ -71,24 +71,66 @@ export function ConfigBar({
     setTestingSlot(slot);
     setTestResults((prev) => ({ ...prev, [slot]: null }));
     try {
-      const res = await fetch('/api/webhook-test', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: rawUrl }),
+      const cleanUrl = normalizeAppsScriptUrl(rawUrl);
+      if (!cleanUrl) {
+        setTestResults((prev) => ({
+          ...prev,
+          [slot]: {
+            ok: false,
+            message: 'URL Webhook kosong atau tidak valid.',
+          },
+        }));
+        return;
+      }
+
+      const res = await fetch(cleanUrl, {
+        method: 'GET',
       });
-      const data = (await res.json()) as {
-        ok?: boolean;
-        message?: string;
-      };
+
+      const text = await res.text();
+      let parsed: { ok?: boolean; status?: string; message?: string } | null =
+        null;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        parsed = null;
+      }
+
+      if (!res.ok) {
+        setTestResults((prev) => ({
+          ...prev,
+          [slot]: {
+            ok: false,
+            message: `HTTP ${res.status} saat mengakses webhook.`,
+          },
+        }));
+        return;
+      }
+
+      if (parsed) {
+        const isOk = parsed.ok !== false && parsed.status !== 'error';
+        setTestResults((prev) => ({
+          ...prev,
+          [slot]: {
+            ok: isOk,
+            message:
+              parsed.message ||
+              (isOk
+                ? 'Webhook online & mengembalikan JSON valid.'
+                : 'Webhook merespons error.'),
+          },
+        }));
+        return;
+      }
+
+      const looksLikeHtml = /<!doctype html|<html/i.test(text);
       setTestResults((prev) => ({
         ...prev,
         [slot]: {
-          ok: Boolean(data.ok),
-          message:
-            data.message ||
-            (data.ok
-              ? 'Webhook online.'
-              : 'Webhook gagal diakses.'),
+          ok: !looksLikeHtml,
+          message: looksLikeHtml
+            ? 'Webhook mengembalikan halaman HTML (kemungkinan halaman login/izin akses Google).'
+            : text.slice(0, 180) || 'Respons diterima.',
         },
       }));
     } catch (err: unknown) {
@@ -98,7 +140,7 @@ export function ConfigBar({
           ok: false,
           message:
             err instanceof Error
-              ? err.message
+              ? `${err.message} (Cek juga apakah akses Apps Script sudah "Anyone" dan tidak terblokir CORS.)`
               : 'Gagal mengetes koneksi Webhook.',
         },
       }));
@@ -305,7 +347,10 @@ export function ConfigBar({
                   const normalized = normalizeAppsScriptUrl(e.target.value);
                   if (normalized && normalized !== e.target.value) {
                     onWebhookUrl1Change(normalized);
-                  } else if (e.target.value.trim() === '' && e.target.value !== '') {
+                  } else if (
+                    e.target.value.trim() === '' &&
+                    e.target.value !== ''
+                  ) {
                     onWebhookUrl1Change('');
                   }
                 }}
@@ -352,9 +397,15 @@ export function ConfigBar({
                 }`}
               >
                 {testResults['1'].ok ? (
-                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+                  <CheckCircle2
+                    className="w-3.5 h-3.5 shrink-0 mt-0.5"
+                    aria-hidden="true"
+                  />
                 ) : (
-                  <XCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+                  <XCircle
+                    className="w-3.5 h-3.5 shrink-0 mt-0.5"
+                    aria-hidden="true"
+                  />
                 )}
                 <span>{testResults['1'].message}</span>
               </p>
@@ -411,7 +462,10 @@ export function ConfigBar({
                   const normalized = normalizeAppsScriptUrl(e.target.value);
                   if (normalized && normalized !== e.target.value) {
                     onWebhookUrl2Change(normalized);
-                  } else if (e.target.value.trim() === '' && e.target.value !== '') {
+                  } else if (
+                    e.target.value.trim() === '' &&
+                    e.target.value !== ''
+                  ) {
                     onWebhookUrl2Change('');
                   }
                 }}
@@ -458,9 +512,15 @@ export function ConfigBar({
                 }`}
               >
                 {testResults['2'].ok ? (
-                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+                  <CheckCircle2
+                    className="w-3.5 h-3.5 shrink-0 mt-0.5"
+                    aria-hidden="true"
+                  />
                 ) : (
-                  <XCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+                  <XCircle
+                    className="w-3.5 h-3.5 shrink-0 mt-0.5"
+                    aria-hidden="true"
+                  />
                 )}
                 <span>{testResults['2'].message}</span>
               </p>
