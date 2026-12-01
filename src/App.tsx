@@ -5,7 +5,6 @@ import { InputWorkspace } from './components/InputWorkspace';
 import { PreviewTable } from './components/PreviewTable';
 import { Sidebar } from './components/Sidebar';
 import {
-  AiAutoFillResponse,
   DEFAULT_WEBHOOK_URL_1,
   DEFAULT_WEBHOOK_URL_2,
   DeliveryLogEntry,
@@ -104,14 +103,8 @@ export default function App() {
     }
   });
 
-  const [defaultUser, setDefaultUser] = useState<string>(() => {
-    try {
-      const saved = localStorage.getItem(STORAGE_USER_KEY);
-      return saved !== null && saved.trim() !== '' ? saved : 'aanri';
-    } catch {
-      return 'aanri';
-    }
-  });
+  // Selalu kosong saat halaman di-refresh
+  const [defaultUser, setDefaultUser] = useState<string>('');
 
   const [autoClearAfterSend, setAutoClearAfterSend] = useState<boolean>(() => {
     try {
@@ -158,6 +151,15 @@ export default function App() {
   const [banner, setBanner] = useState<BannerNotice | null>(null);
   const [deliveryLogs, setDeliveryLogs] = useState<DeliveryLogEntry[]>([]);
 
+  // Bersihkan sisa penyimpanan user lama agar tidak muncul kembali saat refresh
+  useEffect(() => {
+    try {
+      localStorage.removeItem(STORAGE_USER_KEY);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_WEBHOOK_1_KEY, webhookUrl1);
@@ -173,14 +175,6 @@ export default function App() {
       // ignore storage errors
     }
   }, [webhookUrl2]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_USER_KEY, defaultUser);
-    } catch {
-      // ignore storage errors
-    }
-  }, [defaultUser]);
 
   useEffect(() => {
     try {
@@ -306,11 +300,10 @@ export default function App() {
         return next;
       });
 
-      // Automatically switch to a populated tab if the active tab got 0 rows from the batch
       if (routed.byTab[params.fallbackTab].rows.length === 0) {
-        const firstPopulated = (['NTT', 'HARIAN', 'HIU', 'INFOCOM'] as TabKey[]).find(
-          (t) => routed.byTab[t].rows.length > 0
-        );
+        const firstPopulated = (
+          ['NTT', 'HARIAN', 'HIU', 'INFOCOM'] as TabKey[]
+        ).find((t) => routed.byTab[t].rows.length > 0);
         if (firstPopulated) {
           setActiveTab(firstPopulated);
         }
@@ -398,7 +391,6 @@ export default function App() {
         effectiveYear
       );
 
-      // Select all non-empty dated sheets in range 1..31 (plus non-dated non-empty sheets if workbook is single-sheet/non-dated)
       const datedInRange = filterSheetsByDateRange(inspections, 1, 31);
       const initialSelected =
         datedInRange.length > 0
@@ -522,71 +514,70 @@ export default function App() {
     }));
   };
 
+  // Proses langsung secara deterministik di browser (tanpa backend /api/ai-autofill agar jalan di GitHub Pages)
   const handleProcessWithAi = async () => {
     setBanner(null);
     const trimmedRaw = currentTabState.rawText.trim();
     const existingMatrix = currentTabState.rows.map((r) => r.cells);
-    const existingSources = currentTabState.rows.map((r) => r.sourceSheet ?? '');
+    const existingSources = currentTabState.rows.map(
+      (r) => r.sourceSheet ?? ''
+    );
 
-    const rawTextToSend =
+    const rawTextToProcess =
       trimmedRaw && trimmedRaw !== currentTabState.lastProcessedRawText
         ? trimmedRaw
         : '';
 
-    const existingToSend =
-      rawTextToSend && !workbook ? [] : existingMatrix;
+    const baseMatrix =
+      rawTextToProcess && !workbook
+        ? parseDelimitedText(activeTab, rawTextToProcess).rows
+        : existingMatrix.length > 0
+        ? existingMatrix
+        : rawTextToProcess
+        ? parseDelimitedText(activeTab, rawTextToProcess).rows
+        : [];
 
-    if (!rawTextToSend && existingToSend.length === 0) {
+    if (baseMatrix.length === 0) {
       setBanner({
         type: 'error',
         title: 'Data input masih kosong',
         detail:
-          'Tempel teks Notepad/WA atau unggah file Excel terlebih dahulu sebelum memproses dengan AI.',
+          'Tempel teks Notepad/WA atau unggah file Excel terlebih dahulu sebelum memproses data.',
       });
       return;
     }
 
     setIsProcessingAi(true);
     try {
-      const response = await fetch('/api/ai-autofill', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          tabKey: activeTab,
-          rawText: rawTextToSend,
-          existingRows: existingToSend,
-          defaults: {
-            user: defaultUser.trim(),
-            date: defaultDateString,
-            time: formatCurrentTimeHHmm(),
-          },
-          autoFillEnabled,
-        }),
-      });
+      const parsedNote = rawTextToProcess
+        ? parseDelimitedText(activeTab, rawTextToProcess).mappingNote
+        : currentTabState.mappingNote;
 
-      const data = (await response.json()) as Partial<AiAutoFillResponse> & {
-        error?: string;
-      };
-
-      if (!response.ok) {
-        throw new Error(
-          data.error || `Gagal memanggil AI Auto-Fill (HTTP ${response.status}).`
-        );
-      }
-
-      const resultRows = Array.isArray(data.rows) ? data.rows : [];
-      const resultMask = Array.isArray(data.aiFilled) ? data.aiFilled : [];
+      const autoFilled = applyDeterministicAutoFill(
+        activeTab,
+        baseMatrix,
+        {
+          user: defaultUser.trim(),
+          date: defaultDateString,
+          time: formatCurrentTimeHHmm(),
+        },
+        autoFillEnabled
+      );
 
       const deduped = deduplicateBatch(
         activeTab,
-        resultRows,
-        resultMask,
+        autoFilled.rows,
+        autoFilled.aiFilled,
         existingSources
       );
 
       updateCurrentTab((prev) => ({
         ...prev,
         lastProcessedRawText: trimmedRaw,
+        mappingNote:
+          deduped.removedCount > 0 && parsedNote
+            ? `${parsedNote} (${deduped.removedCount} duplikat lokal dihapus otomatis)`
+            : parsedNote,
         rows: makePreviewRows(
           deduped.rows,
           deduped.aiFilled,
@@ -596,10 +587,9 @@ export default function App() {
 
       setBanner({
         type: 'success',
-        title: `AI Auto-Fill selesai (${deduped.rows.length} baris unik)`,
+        title: `Auto-Fill selesai (${deduped.rows.length} baris unik)`,
         detail:
-          (data.summary ||
-            'Sel kosong telah dilengkapi sesuai aturan status selesai.') +
+          'Sel kosong telah dilengkapi sesuai aturan status selesai.' +
           (deduped.removedCount > 0
             ? ` (${deduped.removedCount} baris duplikat lokal otomatis dihapus)`
             : ''),
@@ -607,11 +597,11 @@ export default function App() {
     } catch (err: unknown) {
       setBanner({
         type: 'error',
-        title: 'AI Auto-Fill gagal diproses',
+        title: 'Auto-Fill gagal diproses',
         detail:
           err instanceof Error
             ? err.message
-            : 'Terjadi kesalahan saat menghubungi layanan Gemini API.',
+            : 'Terjadi kesalahan saat memproses data.',
       });
     } finally {
       setIsProcessingAi(false);
@@ -710,13 +700,11 @@ export default function App() {
       second: '2-digit',
     });
 
-    // 1. Capture an immutable snapshot directly from the currently displayed/processed table rows
     const tableRowsSnapshot = currentTabState.rows.map((r) => [...r.cells]);
     const hasUnprocessedRawText =
       currentTabState.rawText.trim().length > 0 &&
       currentTabState.rows.length === 0;
 
-    // 2. Validate rows (> 0), sanitize URL (strip Markdown/hidden chars), and build exact JSON payload
     const prepared = prepareWebhookDelivery({
       tabKey: activeTab,
       requestedTabName: currentTargetTabName,
@@ -761,7 +749,6 @@ export default function App() {
 
     const { endpoint, payload, rowCount: sentRowCount } = prepared;
 
-    // Persist cleaned plain URL back to state (never touches table rows)
     if (endpoint.wasNormalized) {
       if (endpoint.slot === 'WEBHOOK_1') {
         setWebhookUrl1(endpoint.url);
@@ -770,51 +757,60 @@ export default function App() {
       }
     }
 
-    // 3. Execute server-side proxy POST FIRST while keeping table data intact on screen
+    // Kirim langsung ke Google Apps Script /exec menggunakan text/plain agar bebas CORS preflight
     setIsSending(true);
     try {
-      const response = await fetch('/api/webhook-proxy', {
+      const response = await fetch(endpoint.url, {
         method: 'POST',
         headers: {
-          'Content-Type': 'application/json',
+          'Content-Type': 'text/plain;charset=utf-8',
         },
         body: JSON.stringify({
-          url: endpoint.url,
           target: payload.target,
           tabName: payload.tabName,
           rows: payload.rows,
         }),
       });
 
-      const result = (await response.json()) as {
+      const rawRespStr = await response.text();
+      let result: {
         ok?: boolean;
+        status?: string;
         authRequired?: boolean;
-        httpStatus?: number;
-        url?: string;
         sheet?: string;
         inserted?: number;
         startRow?: number | null;
         skipped?: number;
-        datesProcessed?: number | null;
         message?: string;
-        rawResponse?: string;
-      };
+      } = {};
 
+      try {
+        result = JSON.parse(rawRespStr);
+      } catch {
+        const looksLikeHtml = /<!doctype html|<html/i.test(rawRespStr);
+        throw new Error(
+          looksLikeHtml
+            ? 'Google Apps Script mengembalikan halaman HTML (cek izin akses "Who has access: Anyone" pada deployment).'
+            : `Respons tidak valid dari Apps Script: ${rawRespStr.slice(0, 180)}`
+        );
+      }
+
+      const isOk =
+        response.ok && result.ok !== false && result.status !== 'error';
       const resolvedSheet = result.sheet || payload.tabName;
       const insertedCount =
-        typeof result.inserted === 'number' ? result.inserted : 0;
+        typeof result.inserted === 'number'
+          ? result.inserted
+          : isOk
+          ? sentRowCount
+          : 0;
       const skippedCount =
         typeof result.skipped === 'number' ? result.skipped : 0;
       const startRowVal =
         typeof result.startRow === 'number' ? result.startRow : null;
-      const httpStatusVal =
-        typeof result.httpStatus === 'number'
-          ? result.httpStatus
-          : response.status;
-      const rawRespStr =
-        typeof result.rawResponse === 'string' ? result.rawResponse : '';
+      const httpStatusVal = response.status;
 
-      if (!response.ok || !result.ok) {
+      if (!isOk) {
         const failMsg =
           result.message ||
           `Webhook Google Apps Script gagal merespons (HTTP ${httpStatusVal}).`;
@@ -860,7 +856,6 @@ export default function App() {
 
       const appsScriptMsg = result.message || formattedSuccess;
 
-      // 4. Record exact real Apps Script response AFTER fetch completes
       appendDeliveryLog({
         id: `log_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
         timestamp: nowTime,
@@ -880,7 +875,6 @@ export default function App() {
         rawResponse: rawRespStr,
       });
 
-      // 5. Clear screen data ONLY AFTER confirmed insert (and never before fetch finishes)
       const didAutoClear = autoClearAfterSend && insertedCount > 0;
       if (didAutoClear) {
         handleClearData({ keepBanner: true });
@@ -906,7 +900,7 @@ export default function App() {
       const errMessage =
         err instanceof Error
           ? err.message
-          : 'Terjadi kesalahan jaringan saat menghubungi server proxy Webhook.';
+          : 'Terjadi kesalahan jaringan saat menghubungi Webhook Google Apps Script.';
 
       appendDeliveryLog({
         id: `log_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
